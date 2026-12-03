@@ -231,6 +231,10 @@ export async function teacherLogin(passcode: string): Promise<{
   token?: string;
   error?: string;
 }> {
+  if (isKnownStaticOrigin()) {
+    return runStaticTeacherLogin(passcode);
+  }
+
   try {
     const response = await fetch('/api/teacher/login', {
       method: 'POST',
@@ -552,6 +556,10 @@ export async function startStudentEvaluation(params: {
   attempt?: EvalAttemptPayload;
   error?: string;
 }> {
+  if (isKnownStaticOrigin()) {
+    return runStaticStartEvaluation(params);
+  }
+
   try {
     const response = await fetch('/api/eval/start', {
       method: 'POST',
