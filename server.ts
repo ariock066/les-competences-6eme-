@@ -518,6 +518,10 @@ async function createApp() {
     });
   });
 
+  app.all('/api/{*splat}', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Route API introuvable.' });
+  });
+
   // --- Serve Frontend (Vite in dev, dist/ in prod) ---
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

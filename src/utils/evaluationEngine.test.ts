@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DOMAIN_COMPETENCIES, EVALUATION_QUESTION_COUNT, TEACHER_CODE_DURATION_MS, buildDomainEvaluationSession, formatRemainingDuration, generateCodeString, getEvaluationPoolForDomain, gradeEvaluationAttempt, isAccessCodeValid } from './learningEngine.ts';
+import crypto from 'node:crypto';
+import {
+  DOMAIN_COMPETENCIES,
+  EVALUATION_QUESTION_COUNT,
+  TEACHER_CODE_DURATION_MS,
+  buildDomainEvaluationSession,
+  createSignedAccessCode,
+  formatRemainingDuration,
+  generateCodeString,
+  getEvaluationPoolForDomain,
+  gradeEvaluationAttempt,
+  isAccessCodeValid,
+  parseSignedAccessCode,
+  sha256Hex,
+} from './learningEngine.ts';
 import { ALL_EVALUATION_EXERCISES, EVAL_EXTRA_EXERCISES } from '../data/evalQuestions.ts';
 
 test('Domain 5 has 40 distinct evaluation questions across 5.1 and 5.2', () => {
@@ -93,3 +107,32 @@ test('gradeEvaluationAttempt calculates exact percentage, per-competency %, and 
   assert.equal(result.reviews.filter((r) => !r.isCorrect).length, 8);
   assert.ok(result.reviews.every((r) => r.feedback.length > 10));
 });
+
+test('sha256Hex matches Node crypto SHA-256 and signed 1h10 access codes validate and reject tampering', () => {
+  for (const sample of ['', 'abc', 'atelier6e_prof_static_v1:test-value']) {
+    const expected = crypto.createHash('sha256').update(sample, 'utf8').digest('hex');
+    assert.equal(sha256Hex(sample), expected);
+  }
+
+  const now = 1_796_280_000_000;
+  for (const domainId of ['1', '2', '3', '4', '5'] as const) {
+    const record = createSignedAccessCode(domainId, now, () => 0.37);
+    const parsed = parseSignedAccessCode(record.code);
+    assert.ok(parsed, `Expected signed code ${record.code} to parse`);
+    assert.equal(parsed.domainId, domainId);
+    assert.ok(parsed.expiresAt >= now + TEACHER_CODE_DURATION_MS);
+    assert.ok(parsed.expiresAt < now + TEACHER_CODE_DURATION_MS + 30_000);
+    assert.equal(isAccessCodeValid({ expiresAt: parsed.expiresAt }, now + 60_000), true);
+    assert.equal(isAccessCodeValid({ expiresAt: parsed.expiresAt }, parsed.expiresAt + 1), false);
+
+    // Tampering a single character invalidates signature
+    const lastChar = record.code.slice(-1);
+    const replacement = lastChar === 'A' ? 'B' : 'A';
+    const tampered = `${record.code.slice(0, -1)}${replacement}`;
+    assert.equal(parseSignedAccessCode(tampered), null);
+  }
+
+  assert.equal(parseSignedAccessCode('D1-INVALID'), null);
+  assert.equal(parseSignedAccessCode('D9-AAAAAA-BBB'), null);
+});
+

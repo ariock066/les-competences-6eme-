@@ -13,7 +13,13 @@ import {
   UserCheck,
   XCircle,
 } from 'lucide-react';
-import { getDomainMeta, type CompetencyId, type DomainId } from '../data/curriculum';
+import { getDomainMeta, type DomainId } from '../data/curriculum';
+import {
+  startStudentEvaluation,
+  submitStudentEvaluation,
+  type BackendMode,
+  type SanitizedEvalQuestion,
+} from '../utils/evaluationService';
 import {
   EVALUATION_QUESTION_COUNT,
   formatRemainingDuration,
@@ -21,19 +27,11 @@ import {
 } from '../utils/learningEngine';
 import type { AppRoute } from './TopNav';
 
-export interface SanitizedEvalQuestion {
-  id: string;
-  competency: CompetencyId;
-  type: 'qcm' | 'boolean' | 'scenario' | 'order';
-  context: string;
-  prompt: string;
-  options?: string[];
-  items?: string[];
-  initialOrder?: number[];
-}
+export type { SanitizedEvalQuestion };
 
 export interface ActiveEvaluationSession {
   attemptId: string;
+  mode?: BackendMode;
   domainId: DomainId;
   code: string;
   student: {
@@ -121,39 +119,31 @@ export function EvaluationView({
     }
 
     setStarting(true);
-    try {
-      const response = await fetch('/api/eval/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          firstName: cleanFirst,
-          lastName: cleanLast,
-          studentClass: cleanClass,
-          code: cleanCode,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        setStartError(data?.error || 'Impossible de démarrer l’évaluation avec ce code.');
-        return;
-      }
+    const res = await startStudentEvaluation({
+      firstName: cleanFirst,
+      lastName: cleanLast,
+      studentClass: cleanClass,
+      code: cleanCode,
+    });
+    setStarting(false);
 
-      setNowMs(Date.now());
-      onSessionChange({
-        attemptId: data.attemptId,
-        domainId: data.domainId,
-        code: data.code,
-        student: data.student,
-        startedAt: data.startedAt,
-        expiresAt: data.expiresAt,
-        questions: data.questions,
-        answersById: {},
-      });
-    } catch {
-      setStartError('Erreur de connexion au serveur. Vérifie ta connexion puis réessaie.');
-    } finally {
-      setStarting(false);
+    if (!res.ok || !res.attempt) {
+      setStartError(res.error || 'Impossible de démarrer l’évaluation avec ce code.');
+      return;
     }
+
+    setNowMs(Date.now());
+    onSessionChange({
+      attemptId: res.attempt.attemptId,
+      mode: res.mode,
+      domainId: res.attempt.domainId,
+      code: res.attempt.code,
+      student: res.attempt.student,
+      startedAt: res.attempt.startedAt,
+      expiresAt: res.attempt.expiresAt,
+      questions: res.attempt.questions,
+      answersById: {},
+    });
   };
 
   const submitEvaluation = async () => {
@@ -161,32 +151,24 @@ export function EvaluationView({
     setSubmitting(true);
     setSubmitError(null);
 
-    try {
-      const response = await fetch('/api/eval/submit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          attemptId: activeSession.attemptId,
-          answersById: activeSession.answersById,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        setSubmitError(data?.error || 'Impossible d’enregistrer ta copie.');
-        return;
-      }
+    const res = await submitStudentEvaluation({
+      attemptId: activeSession.attemptId,
+      mode: activeSession.mode ?? 'server',
+      answersById: activeSession.answersById,
+    });
+    setSubmitting(false);
 
-      onSessionChange({
-        ...activeSession,
-        submittedAt: data.submittedAt,
-        durationSeconds: data.durationSeconds,
-        gradingResult: data.result,
-      });
-    } catch {
-      setSubmitError('Erreur réseau lors de l’envoi. Réessaie dans un instant.');
-    } finally {
-      setSubmitting(false);
+    if (!res.ok || !res.result) {
+      setSubmitError(res.error || 'Impossible d’enregistrer ta copie.');
+      return;
     }
+
+    onSessionChange({
+      ...activeSession,
+      submittedAt: res.submittedAt,
+      durationSeconds: res.durationSeconds,
+      gradingResult: res.result,
+    });
   };
 
   // Auto-submit if 1h10 access window expires while exam is open

@@ -669,3 +669,189 @@ export function formatRemainingDuration(remainingMs: number): string {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
+// =========================================================================
+// PURE-TS SHA-256 & STATELESS SIGNED CODES (for GitHub Pages / static hosts)
+// =========================================================================
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+export function sha256Hex(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((val) => val.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+const SIGNED_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const SIGNED_CODE_EPOCH_MS = Date.UTC(2025, 0, 1, 0, 0, 0);
+const SIGNED_CODE_TICK_MS = 30_000; // 30-second precision (~31.9 years in 5 base-32 chars)
+const SIGNED_CODE_PEPPER = 'atelier6e-signed-code-v1';
+
+function encodeBase32(value: number, length: number): string {
+  let current = Math.max(0, Math.floor(value));
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out = SIGNED_CODE_ALPHABET[current % 32] + out;
+    current = Math.floor(current / 32);
+  }
+  return out;
+}
+
+function decodeBase32(encoded: string): number | null {
+  let value = 0;
+  for (const ch of encoded) {
+    const idx = SIGNED_CODE_ALPHABET.indexOf(ch);
+    if (idx === -1) return null;
+    value = value * 32 + idx;
+  }
+  return value;
+}
+
+function computeSignedCodeTag(domainId: DomainId, body6: string): string {
+  const digest = sha256Hex(`${SIGNED_CODE_PEPPER}:${domainId}:${body6}`);
+  const num = parseInt(digest.slice(0, 8), 16) >>> 0;
+  return encodeBase32(num % (32 * 32 * 32), 3);
+}
+
+export interface SignedAccessCodeInfo {
+  code: string;
+  domainId: DomainId;
+  createdAt: number;
+  expiresAt: number;
+  revoked: boolean;
+}
+
+/**
+ * Generates a self-contained 1h10 access code (`D{domainId}-{exp5}{nonce1}-{sig3}`)
+ * that any student browser can verify on static hosts (like GitHub Pages) without a server.
+ */
+export function createSignedAccessCode(
+  domainId: DomainId,
+  nowMs: number = Date.now(),
+  rng: () => number = Math.random
+): SignedAccessCodeInfo {
+  const rawExpiresAt = nowMs + TEACHER_CODE_DURATION_MS;
+  const expTick = Math.max(1, Math.ceil((rawExpiresAt - SIGNED_CODE_EPOCH_MS) / SIGNED_CODE_TICK_MS));
+  const expiresAt = SIGNED_CODE_EPOCH_MS + expTick * SIGNED_CODE_TICK_MS;
+  const exp5 = encodeBase32(expTick, 5);
+  const nonce1 = SIGNED_CODE_ALPHABET[Math.floor(rng() * SIGNED_CODE_ALPHABET.length)];
+  const body6 = `${exp5}${nonce1}`;
+  const sig3 = computeSignedCodeTag(domainId, body6);
+
+  return {
+    code: `D${domainId}-${body6}-${sig3}`,
+    domainId,
+    createdAt: nowMs,
+    expiresAt,
+    revoked: false,
+  };
+}
+
+/**
+ * Parses and verifies a stateless signed access code. Returns null if malformed or tampered.
+ */
+export function parseSignedAccessCode(
+  rawCode: string
+): { domainId: DomainId; expiresAt: number } | null {
+  const normalized = rawCode.trim().toUpperCase();
+  const match = /^D([1-5])-([A-HJ-NP-Z2-9]{6})-([A-HJ-NP-Z2-9]{3})$/.exec(normalized);
+  if (!match) return null;
+
+  const domainId = match[1] as DomainId;
+  const body6 = match[2];
+  const providedSig = match[3];
+  const expectedSig = computeSignedCodeTag(domainId, body6);
+  if (providedSig !== expectedSig) {
+    return null;
+  }
+
+  const expTick = decodeBase32(body6.slice(0, 5));
+  if (expTick === null || expTick <= 0) {
+    return null;
+  }
+
+  return {
+    domainId,
+    expiresAt: SIGNED_CODE_EPOCH_MS + expTick * SIGNED_CODE_TICK_MS,
+  };
+}
+
+

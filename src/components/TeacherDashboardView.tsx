@@ -19,47 +19,30 @@ import {
 } from 'lucide-react';
 import { CRCN_DOMAINS, getDomainMeta, type DomainId } from '../data/curriculum';
 import {
-  formatRemainingDuration,
-  isAccessCodeValid,
-  type EvaluationQuestionReview,
-} from '../utils/learningEngine';
+  clearTeacherSubmissions,
+  deleteTeacherSubmission,
+  fetchTeacherDashboard,
+  generateTeacherCode,
+  revokeTeacherCode,
+  teacherLogin,
+  type AccessCodeRecord,
+  type BackendMode,
+  type StudentSubmissionRecord,
+} from '../utils/evaluationService';
+import { formatRemainingDuration, isAccessCodeValid } from '../utils/learningEngine';
 import type { AppRoute } from './TopNav';
-
-interface AccessCodeRecord {
-  code: string;
-  domainId: DomainId;
-  createdAt: number;
-  expiresAt: number;
-  revoked: boolean;
-}
-
-interface StudentSubmissionRecord {
-  id: string;
-  code: string;
-  domainId: DomainId;
-  studentFirstName: string;
-  studentLastName: string;
-  studentClass: string;
-  scoreCorrect: number;
-  scoreTotal: number;
-  percentage: number;
-  byCompetency: Record<string, { correct: number; total: number; percentage: number }>;
-  generalFeedback: string;
-  reviews: EvaluationQuestionReview[];
-  startedAt: number;
-  submittedAt: number;
-  durationSeconds: number;
-}
 
 interface TeacherDashboardViewProps {
   teacherToken: string | null;
-  onLoginSuccess: (token: string) => void;
+  backendMode: BackendMode;
+  onLoginSuccess: (token: string, mode: BackendMode) => void;
   onLogout: () => void;
   onNavigate: (route: AppRoute) => void;
 }
 
 export function TeacherDashboardView({
   teacherToken,
+  backendMode,
   onLoginSuccess,
   onLogout,
   onNavigate,
@@ -103,27 +86,20 @@ export function TeacherDashboardView({
     if (!teacherToken) return;
     setLoading(true);
     setDashboardError(null);
-    try {
-      const response = await fetch('/api/teacher/dashboard', {
-        headers: { Authorization: `Bearer ${teacherToken}` },
-      });
-      if (response.status === 401) {
-        onLogout();
-        return;
-      }
-      const data = await response.json();
-      if (!response.ok) {
-        setDashboardError(data?.error || 'Impossible de charger le tableau professeur.');
-        return;
-      }
-      setCodes(Array.isArray(data.codes) ? data.codes : []);
-      setSubmissions(Array.isArray(data.submissions) ? data.submissions : []);
-    } catch {
-      setDashboardError('Erreur réseau lors du chargement des données.');
-    } finally {
+    const res = await fetchTeacherDashboard(teacherToken, backendMode);
+    if (res.unauthorized) {
       setLoading(false);
+      onLogout();
+      return;
     }
-  }, [teacherToken, onLogout]);
+    if (!res.ok) {
+      setDashboardError(res.error || 'Impossible de charger le tableau professeur.');
+    } else {
+      setCodes(res.codes);
+      setSubmissions(res.submissions);
+    }
+    setLoading(false);
+  }, [teacherToken, backendMode, onLogout]);
 
   useEffect(() => {
     if (teacherToken) {
@@ -141,101 +117,70 @@ export function TeacherDashboardView({
     }
 
     setLoggingIn(true);
-    try {
-      const response = await fetch('/api/teacher/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: trimmed }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        setLoginError(data?.error || 'Code professeur incorrect.');
-        return;
-      }
-      setPasscode('');
-      onLoginSuccess(data.token);
-    } catch {
-      setLoginError('Erreur réseau lors de la vérification du code.');
-    } finally {
-      setLoggingIn(false);
+    const res = await teacherLogin(trimmed);
+    setLoggingIn(false);
+
+    if (!res.ok || !res.token) {
+      setLoginError(res.error || 'Code professeur incorrect.');
+      return;
     }
+    setPasscode('');
+    onLoginSuccess(res.token, res.mode);
   };
 
   const handleGenerateCode = async () => {
     if (!teacherToken || generatingCode) return;
     setGeneratingCode(true);
     setDashboardError(null);
-    try {
-      const response = await fetch('/api/teacher/codes', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${teacherToken}`,
-        },
-        body: JSON.stringify({ domainId: selectedDomain }),
-      });
-      if (response.status === 401) {
-        onLogout();
-        return;
-      }
-      const data = await response.json();
-      if (!response.ok) {
-        setDashboardError(data?.error || 'Impossible de générer le code.');
-        return;
-      }
-      const record: AccessCodeRecord = data.codeRecord;
-      setNowMs(Date.now());
-      setLatestGeneratedCode(record);
-      setCodes((prev) => [record, ...prev]);
-    } catch {
-      setDashboardError('Erreur réseau lors de la création du code.');
-    } finally {
-      setGeneratingCode(false);
+    const res = await generateTeacherCode(teacherToken, backendMode, selectedDomain);
+    setGeneratingCode(false);
+
+    if (res.unauthorized) {
+      onLogout();
+      return;
     }
+    if (!res.ok || !res.codeRecord) {
+      setDashboardError(res.error || 'Impossible de générer le code.');
+      return;
+    }
+    const record = res.codeRecord;
+    setNowMs(Date.now());
+    setLatestGeneratedCode(record);
+    setCodes((prev) => [record, ...prev]);
   };
 
   const handleRevokeCode = async (code: string) => {
     if (!teacherToken) return;
-    try {
-      const response = await fetch(`/api/teacher/codes/${encodeURIComponent(code)}/revoke`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${teacherToken}` },
-      });
-      if (response.status === 401) {
-        onLogout();
-        return;
-      }
-      if (response.ok) {
-        setCodes((prev) => prev.map((c) => (c.code === code ? { ...c, revoked: true } : c)));
-        if (latestGeneratedCode?.code === code) {
-          setLatestGeneratedCode((prev) => (prev ? { ...prev, revoked: true } : null));
-        }
-      }
-    } catch {
-      setDashboardError('Impossible de désactiver ce code.');
+    const res = await revokeTeacherCode(teacherToken, backendMode, code);
+    if (res.unauthorized) {
+      onLogout();
+      return;
+    }
+    if (!res.ok) {
+      setDashboardError(res.error || 'Impossible de désactiver ce code.');
+      return;
+    }
+    setCodes((prev) => prev.map((c) => (c.code === code ? { ...c, revoked: true } : c)));
+    if (latestGeneratedCode?.code === code) {
+      setLatestGeneratedCode((prev) => (prev ? { ...prev, revoked: true } : null));
     }
   };
 
   const handleDeleteSubmission = async (id: string) => {
     if (!teacherToken) return;
-    try {
-      const response = await fetch(`/api/teacher/submissions/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${teacherToken}` },
-      });
-      if (response.status === 401) {
-        onLogout();
-        return;
-      }
-      if (response.ok) {
-        setSubmissions((prev) => prev.filter((s) => s.id !== id));
-        setConfirmDeleteId(null);
-        if (inspectedSubmission?.id === id) {
-          setInspectedSubmission(null);
-        }
-      }
-    } catch {
-      setDashboardError('Impossible de supprimer ce résultat.');
+    const res = await deleteTeacherSubmission(teacherToken, backendMode, id);
+    if (res.unauthorized) {
+      onLogout();
+      return;
+    }
+    if (!res.ok) {
+      setDashboardError(res.error || 'Impossible de supprimer ce résultat.');
+      return;
+    }
+    setSubmissions((prev) => prev.filter((s) => s.id !== id));
+    setConfirmDeleteId(null);
+    if (inspectedSubmission?.id === id) {
+      setInspectedSubmission(null);
     }
   };
 
@@ -288,39 +233,28 @@ export function TeacherDashboardView({
     const isFiltered = filteredSubmissions.length < submissions.length;
     const idsToDelete = isFiltered ? filteredSubmissions.map((s) => s.id) : undefined;
 
-    try {
-      const response = await fetch('/api/teacher/submissions', {
-        method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${teacherToken}`,
-        },
-        body: JSON.stringify(idsToDelete ? { ids: idsToDelete } : {}),
-      });
-      if (response.status === 401) {
-        onLogout();
-        return;
-      }
-      if (!response.ok) {
-        setDashboardError('Impossible d’effacer les résultats.');
-        return;
-      }
-      if (idsToDelete) {
-        const deletedSet = new Set(idsToDelete);
-        setSubmissions((prev) => prev.filter((s) => !deletedSet.has(s.id)));
-        if (inspectedSubmission && deletedSet.has(inspectedSubmission.id)) {
-          setInspectedSubmission(null);
-        }
-      } else {
-        setSubmissions([]);
+    const res = await clearTeacherSubmissions(teacherToken, backendMode, idsToDelete);
+    setClearingResults(false);
+
+    if (res.unauthorized) {
+      onLogout();
+      return;
+    }
+    if (!res.ok) {
+      setDashboardError(res.error || 'Impossible d’effacer les résultats.');
+      return;
+    }
+    if (idsToDelete) {
+      const deletedSet = new Set(idsToDelete);
+      setSubmissions((prev) => prev.filter((s) => !deletedSet.has(s.id)));
+      if (inspectedSubmission && deletedSet.has(inspectedSubmission.id)) {
         setInspectedSubmission(null);
       }
-      setConfirmClearResults(false);
-    } catch {
-      setDashboardError('Erreur réseau lors de la suppression des résultats.');
-    } finally {
-      setClearingResults(false);
+    } else {
+      setSubmissions([]);
+      setInspectedSubmission(null);
     }
+    setConfirmClearResults(false);
   };
 
   const handleExportCsv = () => {
@@ -488,6 +422,17 @@ export function TeacherDashboardView({
           </button>
         </div>
       </div>
+
+      {backendMode === 'static' && (
+        <div
+          role="status"
+          className="rounded-xl border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/40 px-4 py-3 text-xs leading-relaxed text-blue-950 dark:text-blue-100"
+        >
+          <strong>Mode autonome (hébergement statique type GitHub Pages) :</strong> les codes d’accès
+          générés (1h10) sont vérifiables sur tous les ordinateurs des élèves. Les résultats
+          affichés dans le tableau ci-dessous correspondent aux évaluations passées sur ce navigateur.
+        </div>
+      )}
 
       {dashboardError && (
         <div

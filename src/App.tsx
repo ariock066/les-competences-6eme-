@@ -10,6 +10,7 @@ import { HomeView } from './components/HomeView';
 import { LandingView } from './components/LandingView';
 import { TeacherDashboardView } from './components/TeacherDashboardView';
 import { TopNav, type AppRoute } from './components/TopNav';
+import type { BackendMode } from './utils/evaluationService';
 import { TrainingView } from './components/TrainingView';
 import { getDomainIdForCompetency, type CompetencyId, type DomainId } from './data/curriculum';
 import type { ExerciseQuestion } from './data/exercises';
@@ -189,7 +190,9 @@ export default function App() {
   const [evaluationSession, setEvaluationSession] = useState<ActiveEvaluationSession | null>(
     loadInitialEvaluationSession
   );
-  const [teacherToken, setTeacherToken] = useState<string | null>(null);
+  const [teacherAuth, setTeacherAuth] = useState<{ token: string; mode: BackendMode } | null>(
+    null
+  );
 
   const [route, setRoute] = useState<AppRoute>(() => {
     if (typeof window === 'undefined') return 'landing';
@@ -591,9 +594,10 @@ export default function App() {
 
             {route === 'professeur' && (
               <TeacherDashboardView
-                teacherToken={teacherToken}
-                onLoginSuccess={setTeacherToken}
-                onLogout={() => setTeacherToken(null)}
+                teacherToken={teacherAuth?.token ?? null}
+                backendMode={teacherAuth?.mode ?? 'server'}
+                onLoginSuccess={(token, mode) => setTeacherAuth({ token, mode })}
+                onLogout={() => setTeacherAuth(null)}
                 onNavigate={navigate}
               />
             )}
